@@ -1,0 +1,222 @@
+---
+title: "Announcing Hyperlight 0.20.0"
+date: 2026-12-09
+---
+
+_Hyperlight is a lightweight Virtual Machine Manager (VMM) designed to be
+embedded directly in applications. It enables safe execution of untrusted code
+with low latency and minimal overhead._
+
+Hyperlight 0.20.0 has been released! This release includes a new communication
+protocol between guests and hosts, snapshot compaction, ARM64 MSHV support on
+Linux, and changes to our release process in preparation for Hyperlight 1.0. To
+view the full list of changes, please see the [_0.20.0
+changelog_](https://github.com/hyperlight-dev/hyperlight/releases/tag/v0.20.0).
+
+## Monthly releases
+
+Hyperlight is now releasing monthly, on the second Wednesday of the month. We’re
+now also releasing Hyperlight Unikraft, Hyperlight Wasm, and Hyperlight JS on
+the same day, so when we release a new Hyperlight version you can immediately
+upgrade. This change was proposed in [HIP
+0010](https://github.com/hyperlight-dev/hyperlight/blob/3ffe0371e15111079c7d48e2362a1ae30e71cc20/proposals/0010-release-train/README.md).
+This month’s releases are:
+
+- [Hyperlight 0.20.0](https://github.com/hyperlight-dev/hyperlight/releases/tag/v0.20.0)
+- [Hyperlight JS 0.7.0](https://github.com/hyperlight-dev/hyperlight-js/releases/tag/v0.7.0)
+- [Hyperlight Wasm 0.18.1](https://github.com/hyperlight-dev/hyperlight-wasm/releases/tag/v0.18.1)
+- [Hyperlight Unikraft 0.22.0](https://github.com/hyperlight-dev/hyperlight-unikraft/releases/tag/v0.22.0)
+
+## Postcard serialization for guest-host messaging
+
+In Hyperlight 0.20.0 we’ve replaced the communication between guests and hosts
+with [Serde](https://serde.rs/) + [Postcard](https://docs.rs/postcard). This replaces our
+previous [FlatBuffers](https://flatbuffers.dev/)-based serialization protocol. This change makes
+Hyperlight’s serialization faster, more maintainable, and more flexible. Initial
+benchmark results show meaningful performance improvements:
+
+| Benchmark                            | KVM          | MSHV         |
+| ------------------------------------ | ------------ | ------------ |
+| Guest calls                          | approx. −5%  | −10% to −18% |
+| Guest call with a host function call | −9% to −29%  | −15% to −21% |
+| 24 KiB in, 8 KiB out                 | 0% to −4%    | −3% to −5%   |
+| Encode control data                  | −53% to −73% | −51% to −75% |
+
+This change was proposed in [HIP
+0008](https://github.com/hyperlight-dev/hyperlight/blob/ffc234c600b1ea92eaa23b0a83be132ca1ea96f7/proposals/0008-postcard-serialization/README.md).
+This work follows the introduction of ring-based guest-host communication in
+[Hyperlight 0.18.0](https://hyperlight.org/blog/hyperlight-0180/). Our goal is
+to not just make Hyperlight the lightest possible VMM around, but also among the *fastest*. And so we plan to continue improving runtime performance as we go forward.
+
+## Snapshot compaction
+
+In [Hyperlight 0.19.0](https://hyperlight.org/blog/hyperlight-0190/) we introduced
+layered snapshots. This allowed snapshots to share memory between multiple
+layers using copy-on-write semantics. The one caveat with layered snapshots was
+that layers are _immutable_, and so data in a previous layer remains accessible
+in later snapshots.
+
+Hyperlight 0.20.0 provides a solution for this caveat by introducing snapshot
+compaction. This allows multiple layers to be packed into a single layer. This
+is not only useful to scrub redundant or intermediate snapshots, it’s also
+useful to avoid brushing up against the 30-layer snapshot limit.
+
+To compact all layers into a flat image you can call `Snapshot::compact(None)`.
+But to only compact up to a certain point, you can pass a reference to the base
+you want to keep, and it will compact all layers after that:
+
+```rust
+let mut sandbox = ...;
+let base = sandbox.snapshot()?;
+
+// ... Run some guest calls here.
+
+let snapshot = sandbox.snapshot()?;
+let compacted = snapshot.compact(Some(&base))?;
+```
+
+## ARM64 support for MSHV on Linux
+
+Hyperlight now supports the MSHV hypervisor on ARM64 Linux, completing our
+initial support for ARM64 CPUs. We added support for KVM on Linux in
+[0.16.0](https://github.com/hyperlight-dev/hyperlight/releases/tag/v0.16.0),
+Hypervisor.framework on macOS in
+[0.17.0](https://hyperlight.org/blog/hyperlight-0170/), and WHP on Windows in
+[0.18.0](https://hyperlight.org/blog/hyperlight-0180/). The ARM64 support table
+now looks like this:
+
+| Architecture |  OS      |Hypervisor | General support | Guest Debugging | Guest Crashdumps |
+| ------------ |  ------- |---------- | --------------- | --------------- | ---------------- |
+| AArch64      |  Windows |[WHP]      | ✅ Yes          | ❌ No           | ❌ No            |
+| AArch64      |  Linux   |[KVM]      | ✅ Yes          | ❌ No           | ❌ No            |
+| AArch64      |  Linux   |[MSHV]     | ✅ Yes          | ❌ No           | ❌ No            |
+| AArch64      |  macOS   |[HVF]      | ✅ Yes          | ❌ No           | ❌ No            |
+
+Notably, support for guest debugging and guest crashdumps is still missing for
+ARM64 targets. This puts it behind our support for x86-64 targets, which
+support both across the board:
+
+| Architecture | OS      | Hypervisor | General support | Guest Debugging | Guest Crashdumps |
+| ------------ | ------- | ---------- | --------------- | --------------- | ---------------- |
+| x86-64       | Windows | [WHP]      | ✅ Yes          | ✅ Yes          | ✅ Yes           |
+| x86-64       | Linux   | [KVM]      | ✅ Yes          | ✅ Yes          | ✅ Yes           |
+| x86-64       | Linux   | [MSHV]     | ✅ Yes          | ✅ Yes          | ✅ Yes           |
+
+[KVM]: https://linux-kvm.org/page/Main_Page
+[MSHV]: https://github.com/rust-vmm/mshv
+[WHP]: https://docs.microsoft.com/en-us/virtualization/api/#windows-hypervisor-platform
+[HVF]: https://developer.apple.com/documentation/hypervisor 
+
+Now that general support for ARM64 has landed, we plan to build out support for
+the remainder of the features across operating systems as well.
+
+
+## Faster first heap access with huge pages
+
+Hyperlight now aligns guest scratch memory on Linux so that KVM and MSHV can map
+it with 2 MiB pages instead of 4 KiB pages.
+On KVM we’ve measured first access to a large guest heap with up to 90% reduced
+latency. Here are our [benchmark
+results](https://github.com/hyperlight-dev/hyperlight/pull/2105) on KVM and on
+MSHV (Linux 6.6):
+
+| Benchmark                            | KVM                      | MSHV                    |
+| ------------------------------------ | ------------------------ | ----------------------- |
+| `heap_first_touch_new_sandbox/large` | 272 ms → 26.0 ms (−90%)  | 25.8 ms → 24.1 ms (−7%) |
+| `call_with_restore/large`            | 454 µs → 231 µs (−49%)   | —                       |
+| `heap_random_access/large`           | 12.9 ms → 11.5 ms (−11%) | 12.6 ms → 11.6 ms (−8%) |
+
+These speedups need [transparent huge
+pages](https://docs.kernel.org/admin-guide/mm/transhuge.html) set to `always`. You
+can check your host's setting in `/sys/kernel/mm/transparent_hugepage/enabled`.
+
+## Async host functions in Hyperlight Unikraft
+
+Hyperlight Unikraft 0.22.0 adds async host functions. When a guest calls an
+async function, only the calling guest thread waits for the reply without
+blocking any of the other threads. Here's a host function that waits 10 ms
+before returning its arguments, called from a Python guest:
+
+```rust
+use hyperlight_unikraft::{Result, SandboxBuilder};
+use tokio::time;
+use std::time::Duration;
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let mut sandbox = SandboxBuilder::from_initrd("rootfs/python.cpio")
+        .async_host_function("later", |args| async move {
+            time::sleep(Duration::from_millis(10)).await;
+            Ok(args)
+        })
+        .boot()?;
+    sandbox.run("import hyperlight; hyperlight.call('later', 42)").await
+}
+```
+
+To learn how to upgrade existing code, see the [migration
+guide](https://github.com/hyperlight-dev/hyperlight-unikraft/blob/main/docs/async-host-calls.md#migration).
+
+## Hosting Wasm components from .NET
+
+Hyperlight Wasm now has experimental support for hosting WebAssembly Components
+from .NET (C#). We can take a WebAssembly Interface Types (WIT) world and
+generate bindings for it at compile time, which can then be loaded as a regular
+library.
+
+Say we have some `example.wasm` Wasm Component which imports one interface `host` and exports an
+interface `adder`. This requires the host to provide a `print` function via
+`host`, and in return it will implement a function `add`:
+
+```wit
+package component-sample:example;
+
+world example {
+  import host;
+  export adder;
+}
+
+interface host {
+  print: func(message: string);
+}
+
+interface adder {
+  add: func(left: u32, right: u32) -> u32;
+}
+```
+
+In C# we can generate bindings to create a typed API around this interface. This
+makes it convenient to e.g. take a Rust library, compile it to a WebAssembly
+Component, and then load it from C# with hardware-backed isolation. This is how
+we would do that for a Wasm Component with the interface we just looked at:
+
+```csharp
+// Create the sandbox
+var dir = AppContext.BaseDirectory;
+using var sandbox = new WasmSandbox(Path.Combine(dir, "example-runtime"));
+
+// Link the generated bindings with the sandbox
+ExampleComponent.RegisterImports(sandbox, new Host());
+sandbox.Load(Path.Combine(dir, "example.aot"));
+var component = new ExampleComponent(sandbox);
+
+// Call into the sandbox
+uint sum = component.Adder.Add(1, 2);
+```
+
+The `Hyperlight.Wasm` and `Hyperlight.Wasm.Build` NuGet packages target .NET 8
+or later. See the [dotnet
+README](https://github.com/hyperlight-dev/hyperlight-wasm/blob/main/dotnet/README.md)
+for how to set up a project and compile Wasm Components.
+
+## Other changes
+
+Check out everything that has changed in 
+[Hyperlight](https://github.com/hyperlight-dev/hyperlight/releases/tag/v0.20.0), [Hyperlight JS](https://github.com/hyperlight-dev/hyperlight-js/releases/tag/v0.7.0), [Hyperlight Wasm](https://github.com/hyperlight-dev/hyperlight-wasm/releases/tag/v0.18.1), and [Hyperlight Unikraft](https://github.com/hyperlight-dev/hyperlight-unikraft/releases/tag/v0.22.0).
+
+## Get involved
+
+Hyperlight now has a community chat on
+[Zulip](https://hyperlight.zulipchat.com/join/mevoein2m4tekzijnlgp7ece/). If you
+have questions about Hyperlight or want to share what you're building with it,
+come say hi!
